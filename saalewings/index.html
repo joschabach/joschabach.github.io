@@ -7863,7 +7863,19 @@ function audioStart(){
  return body+[.94,.82,1,.87][k%4]*impulse+.05*sin(a*5+.5*sin(PI*t*7))
  })
  let turbine=sample(1,t=>.6*sin(2*PI*418*t)+.22*sin(2*PI*839*t)+.13*sin(2*PI*1247*t))
+ // Shape the airflow once. Warm the filters with the end of the loop
+ // so the low-frequency motion also joins smoothly at the repeat.
+ let airNoise=ac.createBuffer(1,rate*5,rate),airSamples=airNoise.getChannelData(0)
+ for(let i=0;i<airSamples.length;i++)airSamples[i]=Math.random()*2-1
+ let low=0,body=0,drift=0
+ let fast=1-exp(-2*PI*850/rate),slow=1-exp(-2*PI*145/rate),dc=1-exp(-2*PI*42/rate)
+ for(let i=-floor(rate*.1);i<airSamples.length;i++){
+ let a=airSamples[i<0?airSamples.length+i:i]
+ low+=fast*(a-low);body+=slow*(low-body);drift+=dc*(body-drift)
+ if(i>=0)airSamples[i]=.58*(low-body)+2.3*(body-drift)
+ }
  function loop(buffer,type,hz,q,spatial=false){
+ let airflow=buffer===airNoise
  let src=ac.createBufferSource(),f=ac.createBiquadFilter(),level=ac.createGain()
  src.buffer=buffer;src.loop=true;f.type=type;f.frequency.value=hz;f.Q.value=q
  level.gain.value=0;src.connect(f);f.connect(level);let pan=spatial&&ac.createStereoPanner?.()
@@ -7872,9 +7884,10 @@ function audioStart(){
  return (volume,speed,cutoff,side=0)=>{
  let time=ac.currentTime
  if(pan)pan.pan.setTargetAtTime(side,time,.15)
- level.gain.setTargetAtTime(volume,time,spatial?.18:.065)
- src.playbackRate.setTargetAtTime(speed,time,.16)
- f.frequency.setTargetAtTime(cutoff,time,.13)
+ let fade=airflow?(volume>level.gain.value?.26:.85):spatial?.18:.065
+ level.gain.setTargetAtTime(volume,time,fade)
+ src.playbackRate.setTargetAtTime(speed,time,airflow?.51:.16)
+ f.frequency.setTargetAtTime(cutoff,time,airflow?.44:.13)
  }
  }
  // Precompute short calls and rustle once. Sound sources share a fixed voice budget.
@@ -7883,7 +7896,7 @@ function audioStart(){
  let chirp=u=>u>0&&u<.24?.16*sin(PI*u/.24)**2*sin(2*PI*u*(2740-2300*u+85*sin(40*u))):0
  return .24*(Math.random()-.5)*(.7+.3*sin(t*2.7))+chirp(a)+chirp(a-.31)+chirp(b)
  })
- soundLayers=[loop(piston,'lowpass',800,.6),loop(noise,'bandpass',650,.8),
+ soundLayers=[loop(piston,'lowpass',800,.6),loop(airNoise,'lowpass',480,.45),
  loop(noise,'lowpass',350,.6),loop(turbine,'lowpass',1300,.6),loop(noise,'bandpass',95,1.4),
  loop(woodland,'lowpass',3300,.6,true),loop(noise,'lowpass',1500,.55,true),
  loop(noise,'lowpass',190,.65,true),loop(piston,'lowpass',420,.5,true)]
@@ -7895,7 +7908,8 @@ function windEnvelope(){
  if(grounded)return 0
  let gust=Math.max((abs(wingGust)-.022)*17,(abs(upwash)-.42)*.9,(Math.hypot(airX,airZ)-5.9)*.32)
  let turn=Math.max((abs(loadFactor-1)-.34)*.48,(abs(rollRate)-.5)*.65)
- return clamp(Math.max(gust,turn),0,1)*(.81+.12*sin(clock*6)+.07*sin(clock*13))
+ let t=clamp(Math.hypot(Math.max(0,gust),Math.max(0,turn)),0,1)
+ return t*t*(3-2*t)*(.86+.09*sin(clock*1.71)+.05*sin(clock*3.13))
 }
 function landscapeSound(){
  if(clock>=soundScan&&clock-soundScan<.2)return
@@ -7934,7 +7948,7 @@ function mixFlightSound(){
  let flow=clamp(speed/56,0,1.6)
  motor(engineOutput(player)*(.31+.29*power)*(1-.79*boost),rpm,(view?780:1200)*rpm)
  let surge=windEnvelope()
- wind(.28*flow*surge,.42+.44*flow+.22*surge,210+surge*480+160*flow)
+ wind(.093*Math.min(flow,1.22)*surge,.73+.23*flow+.08*surge,330+surge*290+115*flow)
  if(!muted&&!inspection&&!crashing)landscapeSound()
  roar(.68*boost,.68+boost*.63,450+power*730)
  whine(.061*boost,.56+boost*(.6+power),2100)
@@ -8438,7 +8452,7 @@ onkeydown=e=>{
  if(e.repeat)return
  if(k==='KeyN'){muted=!muted;return}
  if(k==='KeyM'||mapOpen&&k==='Escape'){
- mapOpen=!mapOpen;mapDrag=null;mapX=P.x;mapZ=P.z;releaseLook();keys={};last=performance.now();return
+ toggleChart();return
  }
  if(mapOpen){
  if(k==='Equal'||k==='NumpadAdd'||e.key==='+')zoomChart(1)
@@ -9182,6 +9196,10 @@ function loadChart(){
  return canvas
 }
 let mapOpen=false,mapDrag=null,mapX=0,mapZ=0,mapScale=1,mapButtons=[]
+function toggleChart(){
+ mapOpen=!mapOpen;mapDrag=null;mapButtons=[];mapX=P.x;mapZ=P.z
+ releaseLook();keys={};last=performance.now()
+}
 function zoomChart(delta){
  chartZoom=clamp(chartZoom+delta,0,2)
  if(!chartZoom){mapX=P.x;mapZ=P.z}
@@ -9190,22 +9208,85 @@ document.addEventListener?.('wheel',e=>{
  if(!mapOpen||mode!=='fly')return
  e.preventDefault();zoomChart(-Math.sign(e.deltaY))
 },{passive:false})
-document.addEventListener?.('pointerdown',e=>{
+function pressChart(e){
  if(mode!=='fly'||!mapOpen||e.button!==0)return
  let x=e.clientX,y=e.clientY
  for(let [a,b,w,h,d] of mapButtons)if(x>=a&&x<a+w&&y>=b&&y<b+h){
- if(d)zoomChart(d);else start()
+ if(d==='close')toggleChart()
+ else if(d)zoomChart(d)
+ else start()
  return
  }
  if(!chartZoom)zoomChart(1)
  mapDrag={x,y}
-})
+}
+document.addEventListener?.('pointerdown',pressChart)
 document.addEventListener?.('pointermove',e=>{
  if(!mapDrag||!mapOpen||mode!=='fly')return
  mapX-=(e.clientX-mapDrag.x)/mapScale;mapZ-=(e.clientY-mapDrag.y)/mapScale
  mapDrag={x:e.clientX,y:e.clientY}
 })
 for(let event of ['pointerup','pointercancel'])document.addEventListener?.(event,()=>mapDrag=null)
+// Use the same offline coordinates as the in-flight location display.
+const principalPlaces=new Set(['Plinz','Jena','Weimar','Apolda','Stadtroda','Kahla','Orlamünde','Rudolstadt','Eisenberg','Hermsdorf','Camburg','Blankenhain','Pößneck','Bad Berka','Bürgel','Neustadt an der Orla'])
+const chartPlaces=settlementCentres.slice().sort((a,b)=>Number(principalPlaces.has(b[0]))-Number(principalPlaces.has(a[0])))
+// Give long village names first choice of space on the detailed sheet.
+const detailedPlaces=chartPlaces.slice().sort((a,b)=>Number(principalPlaces.has(b[0]))-Number(principalPlaces.has(a[0]))||b[0].length-a[0].length)
+const inkMetrics=new Map()
+function chartNames(g,half,u,v,goal){
+ let used=[],names=[]
+ function reserve(x,y,w,h){used.push([x-w/2,y-h/2,x+w/2,y+h/2])}
+ reserve(u(P.x),v(P.z),30,30)
+ if(goal){
+ reserve(u(goal[0]),v(goal[2]),20,20)
+ reserve(u(goal[0]),v(goal[2])+19,goal[3].length*7.5+6,17)
+ }
+ g.save();g.textAlign='center';g.textBaseline='middle';g.lineJoin='round'
+ function place(name,x,y,large=false,site=false){
+ if(abs(x)>half||abs(y)>half)return
+ let size=site?11:large?(chartZoom?16:14):chartZoom===2?14:12
+ let text=large?name.toUpperCase():name
+ let font=(large?'italic bold ':'bold ')+size+(site?'px monospace':'px Georgia,serif')
+ let key=chartZoom+font+text,metrics=inkMetrics.get(key)
+ if(!metrics){
+ g.font=font
+ let width=g.measureText(text).width+7
+ let h=size+5,r=width/2+5,b=h/2+4
+ let offsets=[[r,0],[-r,0],[0,-b],[0,b],[r,-b],[-r,-b],[r,b],[-r,b]]
+ if(chartZoom===2)for(let i=2;i<=8;i++)for(let k of [0,r,-r,r/2,-r/2])offsets.push([k,b*i],[k,-b*i])
+ metrics={width,h,b,offsets};inkMetrics.set(key,metrics)
+ }
+ let {width,h,b,offsets}=metrics
+ g.fillStyle='#493427';g.beginPath();g.arc(x,y,large?2.5:1.65,0,PI*2);g.fill()
+ for(let [dx,dy] of offsets){
+ let a=clamp(x+dx,-half+width/2,half-width/2),b0=clamp(y+dy,-half+h/2,half-h/2)
+ if(abs(a-x)<width/2+2&&abs(b0-y)<h/2+2)continue
+ if(used.some(([l,t,r,d])=>a+width/2>l&&a-width/2<r&&b0+h/2>t&&b0-h/2<d))continue
+ reserve(a,b0,width,h)
+ if(abs(dy)>b){
+ g.strokeStyle='#60472f';g.lineWidth=.8;g.beginPath();g.moveTo(x,y);g.lineTo(a,b0);g.stroke()
+ }
+ names.push({text,font,a,b:b0,site})
+ break
+ }
+ }
+ place('✈ EDBJ',u(air[0]),v(air[1]),false,true)
+ for(let [name,a,b] of chartZoom===2?detailedPlaces:chartPlaces){
+ let large=principalPlaces.has(name)
+ if(!chartZoom&&!large)break
+ place(name,u(a),v(b),large)
+ }
+ if(chartZoom){
+ for(let [name,a,b] of sites)place(name,u(a),v(b),false,true)
+ for(let f of meadows)place('✈ '+f.name,u(f.x),v(f.z),false,true)
+ }
+ g.strokeStyle='#f0e4c9';g.lineWidth=3
+ for(let {text,font,a,b,site} of names){
+ g.font=font;g.fillStyle=site?'#684329':'#2a1d14'
+ g.strokeText(text,a,b);g.fillText(text,a,b)
+ }
+ g.restore()
+}
 function drawChart(g,w,h,label,circle){
  let size=Math.min(w-32,h-104),half=Math.max(110,size/2)
  let radius=[31000,9500,2800][chartZoom],s=half/radius
@@ -9233,19 +9314,13 @@ function drawChart(g,w,h,label,circle){
  for(let a=-30000;a<=30000;a+=step){g.moveTo(u(a),-half);g.lineTo(u(a),half);g.moveTo(-half,v(a));g.lineTo(half,v(a))}
  g.stroke()
  g.shadowBlur=0
- for(let [a,b,name] of [[millX,millZ,'Plinz'],[0,0,'Jena'],[-16500,-4700,'Weimar'],[-5600,-11300,'Apolda'],[10700,6300,'Stadtroda'],[-500,14400,'Kahla'],[-4850,19000,'Orlamünde'],[-17200,26200,'Rudolstadt'],[...air,'✈ EDBJ']]){
- circle(u(a),v(b),2.6,'#493427')
- g.save();g.textAlign='left';g.font='italic bold '+(name==='Jena'?21:16)+'px Georgia,serif'
- g.strokeStyle='#eadcbf';g.lineWidth=3;g.fillStyle='#2a1d14'
- g.strokeText(name.toUpperCase(),u(a)+6,v(b)-4);g.fillText(name.toUpperCase(),u(a)+6,v(b)-4);g.restore()
- }
- for(let [name,a,b] of sites){circle(u(a),v(b),2,'#4b3823');if(chartZoom)label(name,u(a),v(b)+15,'#352417',11)}
  for(let f of meadows){
  let [a,b]=f.point(-f.length/2),[c,d]=f.point(f.length/2)
  g.strokeStyle='#684329';g.lineWidth=4;g.beginPath();g.moveTo(u(a),v(b));g.lineTo(u(c),v(d));g.stroke()
- if(chartZoom)label(f.name,u(f.x),v(f.z)-9,'#392617',12)
+
  }
  let goal=objective()
+ chartNames(g,half,u,v,goal)
  if(goal){circle(u(goal[0]),v(goal[2]),8,'#a43d18');label(goal[3],u(goal[0]),v(goal[2])+23,'#7c280d',12)}
  for(let e of enemies)circle(u(e.o.position.x),v(e.o.position.z),5,'#ff6953')
  for(let o of gates)circle(u(o.position.x),v(o.position.z),4,'#ffda69')
@@ -9253,10 +9328,10 @@ function drawChart(g,w,h,label,circle){
  g.beginPath();g.moveTo(0,-13);g.lineTo(8,10);g.lineTo(0,5);g.lineTo(-8,10);g.closePath();g.stroke();g.fill();g.restore()
  label('↑ N   '+radius*2/1000+' km',-half+6,-half-14,'#fffbea',13,'left')
  mapButtons=[]
- for(let [x,y,width,d,name] of [[half-78,-half-36,34,-1,'−'],[half-38,-half-36,34,1,'+'],[half-151,half+7,148,0,'RESTART MISSION']]){
+ for(let [x,y,width,d,name] of [[half-124,-half-36,34,-1,'−'],[half-84,-half-36,34,1,'+'],[half-38,-half-36,34,'close','×'],[half-151,half+7,148,0,'RESTART MISSION']]){
  mapButtons.push([x+w/2,y+h/2,width,30,d])
  g.fillStyle='#ffda69';g.fillRect(x,y,width,30)
- label(name,x+width/2,y+20,'#152a2b',d?20:13)
+ label(name,x+width/2,y+(d==='close'?22:20),'#152a2b',d==='close'?25:d?20:13)
  }
  label('M  FLY',-half+5,half+27,'#dbe9de',12,'left')
 }
